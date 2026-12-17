@@ -1,5 +1,12 @@
 # Project Rules for tado-exporter
 
+## Before the First Change (every session)
+
+- Before the first writing action (editing a file, commit, push) run `git fetch` and check whether `origin` has new commits (`git status -sb`, `git log HEAD..@{u}`). The default branch here is `master`
+- If there are new commits: summarize briefly what is new and ask the user whether to pull. Never pull without asking
+- Reason: the user works on the same repos from several machines (Mac and Windows PC). Without the check, conflicts or rejected pushes follow. Bots (Dependabot, GitHub Actions) also push here regularly
+- Once per repo and session is enough. Read-only access does not need it
+
 ## Automatic File Updates on Changes
 - **Cargo.toml / Versioning:** On code changes, new features or bug fixes, always update the version number in `Cargo.toml` according to the SemVer convention.
 - **Versioning:** Follow the SemVer convention for new releases:
