@@ -23,3 +23,15 @@ updates:
       docker-dependencies:
         patterns:
           - "*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: daily
+      time: "04:00"
+    open-pull-requests-limit: 10
+    # Das fasst alle Actions-Updates in einem PR zusammen:
+    groups:
+      actions-dependencies:
+        patterns:
+          - "*"
