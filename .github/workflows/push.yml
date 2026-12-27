@@ -3,7 +3,7 @@ name: Push on branch
 on:
   push:
     branches:
-      - '*'
+      - '**'
 
 jobs:
   test:
