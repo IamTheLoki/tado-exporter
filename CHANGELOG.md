@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-31
+
+### Added
+- Metric `tado_last_success_timestamp_seconds` to alert on stale data
+- `/login` on port 9898 redirects to the pending tado° login, so alerts can carry a fixed link
+
 ## [2.6.0] - 2026-12-31
 
 ### Added

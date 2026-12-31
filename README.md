@@ -103,7 +103,7 @@ export EXPORTER_TOKEN_FILE="$HOME/.tado-exporter/token.json"
 
 ## 🔑 Login
 
-On the first start the log shows a tado° login URL. Open it and confirm. The exporter then stores the refresh token in `EXPORTER_TOKEN_FILE`, so restarts need no new login. Keep that file on a volume and treat it like a password. A new URL appears only if tado° rejects the token.
+On the first start the log shows a tado° login URL. Open it and confirm. The exporter then stores the refresh token in `EXPORTER_TOKEN_FILE`, so restarts need no new login. Keep that file on a volume and treat it like a password. A new URL appears only if tado° rejects the token. While a login is pending, `http://<host>:9898/login` redirects to it.
 
 ---
 
@@ -133,6 +133,7 @@ Configure the exporter using environment variables:
 | `tado_activity_ac_power_value` | Gauge | `zone`, `type` | AC power status per zone (`1.0` = ON, `0.0` = OFF) |
 | `tado_sensor_window_opened` | Gauge | `zone`, `type` | Open window detection state (`1.0` = open, `0.0` = closed) |
 | `weather_outside_temperature` | Gauge | `unit` | Outside ambient temperature (`celsius` or `fahrenheit`) |
+| `tado_last_success_timestamp_seconds` | Gauge | — | Unix time of the last successful zone retrieval |
 | `weather_solar_intensity` | Gauge | — | Outside solar intensity percentage |
 
 ---

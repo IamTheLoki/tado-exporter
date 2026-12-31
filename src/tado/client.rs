@@ -9,6 +9,7 @@ use reqwest;
 use std::sync::LazyLock;
 
 use super::error::AuthError;
+use super::metrics;
 use super::model::{
     AuthStartResponse, AuthTokensErrorResponse, AuthTokensResponse, MeApiResponse, StoredToken,
     WeatherApiResponse, ZoneStateApiResponse, ZoneStateResponse, ZonesApiResponse,
@@ -118,7 +119,10 @@ impl Client {
         );
 
         // Wait for API tokens to be returned once the flow is complete.
-        self.wait_for_tokens(start).await
+        metrics::set_login_url(Some(start.verification_uri_complete.clone()));
+        let result = self.wait_for_tokens(start).await;
+        metrics::set_login_url(None);
+        result
     }
 
     async fn get(&self, url: reqwest::Url) -> Result<reqwest::Response, reqwest::Error> {

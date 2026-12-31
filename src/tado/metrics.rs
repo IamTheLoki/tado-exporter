@@ -1,10 +1,12 @@
 use std::convert::Infallible;
+use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::model::{WeatherApiResponse, ZoneStateResponse};
 
-use hyper::{Body, Request, Response, header::CONTENT_TYPE};
+use hyper::{Body, Request, Response, header::CONTENT_TYPE, header::LOCATION};
 use log::info;
-use prometheus::{Encoder, GaugeVec, TextEncoder};
+use prometheus::{Encoder, Gauge, GaugeVec, TextEncoder};
 use std::sync::LazyLock;
 
 pub static ACTIVITY_HEATING_POWER: LazyLock<GaugeVec> = LazyLock::new(|| {
@@ -79,7 +81,45 @@ pub static SENSOR_WINDOW_OPENED: LazyLock<GaugeVec> = LazyLock::new(|| {
     .unwrap()
 });
 
+pub static LAST_SUCCESS: LazyLock<Gauge> = LazyLock::new(|| {
+    register_gauge!(
+        "tado_last_success_timestamp_seconds",
+        "Unix time of the last successful retrieval of zone data."
+    )
+    .unwrap()
+});
+
+/// Login URL of a pending device flow, served as a redirect on `/login`.
+static LOGIN_URL: RwLock<Option<String>> = RwLock::new(None);
+
+pub fn set_login_url(url: Option<String>) {
+    *LOGIN_URL.write().unwrap() = url;
+}
+
+fn login_response() -> Response<Body> {
+    let response = match LOGIN_URL.read().unwrap().as_deref() {
+        Some(url) => Response::builder()
+            .status(302)
+            .header(LOCATION, url)
+            .body(Body::empty()),
+        None => Response::builder()
+            .status(200)
+            .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(Body::from(
+                "No login pending. If you expect one, retry in a minute.\n",
+            )),
+    };
+    response.unwrap()
+}
+
 pub fn set_zones(zones: Vec<ZoneStateResponse>) {
+    // An empty list means the retrieval failed; the gauges keep their old values then.
+    if !zones.is_empty()
+        && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
+    {
+        LAST_SUCCESS.set(now.as_secs_f64());
+    }
+
     for zone in zones {
         let device_type: String = zone.state_response.setting.deviceType;
 
@@ -256,7 +296,11 @@ pub fn set_weather(weather_response: Option<WeatherApiResponse>) {
     }
 }
 
-pub async fn renderer(_req: Request<Body>) -> Result<Response<Body>, Infallible> {
+pub async fn renderer(req: Request<Body>) -> Result<Response<Body>, Infallible> {
+    if req.uri().path() == "/login" {
+        return Ok(login_response());
+    }
+
     let metrics = prometheus::gather();
     let mut buffer = vec![];
 
@@ -371,5 +415,18 @@ mod tests {
         // Je nach Test-Reihenfolge ist die globale Registry entweder noch leer (0)
         // oder der parallele "some"-Test hat die 2 Metrikfamilien bereits registriert.
         assert!(metrics.is_empty() || metrics.len() == 2);
+    }
+
+    #[actix_rt::test]
+    async fn test_login_redirect() {
+        let request = || Request::get("/login").body(Body::empty()).unwrap();
+
+        set_login_url(Some("https://example.com/verify".to_string()));
+        let pending = renderer(request()).await.unwrap();
+        assert_eq!(pending.status(), 302);
+        assert_eq!(pending.headers()[LOCATION], "https://example.com/verify");
+
+        set_login_url(None);
+        assert_eq!(renderer(request()).await.unwrap().status(), 200);
     }
 }
