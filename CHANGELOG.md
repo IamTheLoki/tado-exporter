@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-31
+
+### Added
+- The refresh token is stored in a file (`EXPORTER_TOKEN_FILE`, default `/data/token.json`), so a restart no longer requires a new login. Mount a volume at `/data`
+
+### Fixed
+- A rejected refresh token now starts a new device login instead of failing forever
+- A failed login at startup is retried every 60 seconds instead of stopping data collection
+
 ## [2.5.0] - 2026-09-16
 
 ### Changed

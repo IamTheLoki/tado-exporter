@@ -1,4 +1,4 @@
-use serde_derive::Deserialize;
+use serde_derive::{Deserialize, Serialize};
 
 #[derive(Deserialize, Debug)]
 pub struct AuthStartResponse {
@@ -17,6 +17,12 @@ pub struct AuthTokensErrorResponse {
 pub struct AuthTokensResponse {
     pub access_token: String,
     pub expires_in: u64,
+    pub refresh_token: String,
+}
+
+/// Content of the token file.
+#[derive(Deserialize, Serialize)]
+pub struct StoredToken {
     pub refresh_token: String,
 }
 

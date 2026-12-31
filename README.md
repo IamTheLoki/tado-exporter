@@ -53,6 +53,11 @@ services:
       EXPORTER_USERNAME: "your-email@example.com"
       EXPORTER_PASSWORD: "your-password"
       EXPORTER_TICKER: "10"
+    volumes:
+      - tado-data:/data
+
+volumes:
+  tado-data:
 ```
 
 Run with:
@@ -67,6 +72,7 @@ docker compose up -d
 docker run -d \
   --name tado-exporter \
   -p 9898:9898 \
+  -v tado-data:/data \
   -e EXPORTER_USERNAME="your-email@example.com" \
   -e EXPORTER_PASSWORD="your-password" \
   ghcr.io/iamtheloki/tado-exporter:latest
@@ -89,8 +95,15 @@ cargo build --release
 # Run exporter
 export EXPORTER_USERNAME="your-email@example.com"
 export EXPORTER_PASSWORD="your-password"
+export EXPORTER_TOKEN_FILE="$HOME/.tado-exporter/token.json"
 ./target/release/tado-exporter
 ```
+
+---
+
+## 🔑 Login
+
+On the first start the log shows a tado° login URL. Open it and confirm. The exporter then stores the refresh token in `EXPORTER_TOKEN_FILE`, so restarts need no new login. Keep that file on a volume and treat it like a password. A new URL appears only if tado° rejects the token.
 
 ---
 
@@ -104,6 +117,7 @@ Configure the exporter using environment variables:
 | `EXPORTER_PASSWORD` | — | **Yes** | Your tado° account password |
 | `EXPORTER_CLIENT_ID` | `1bb50063-...` | No | OAuth client ID for tado° API authentication |
 | `EXPORTER_TICKER` | `10` | No | Fetch interval in seconds |
+| `EXPORTER_TOKEN_FILE` | `/data/token.json` | No | File that keeps the login across restarts |
 | `RUST_LOG` | `info` | No | Logging verbosity (`error`, `warn`, `info`, `debug`, `trace`) |
 
 ---

@@ -1,17 +1,21 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use log::{error, info};
+use log::{error, info, warn};
 use reqwest;
 use std::sync::LazyLock;
 
 use super::error::AuthError;
 use super::model::{
-    AuthStartResponse, AuthTokensErrorResponse, AuthTokensResponse, MeApiResponse,
+    AuthStartResponse, AuthTokensErrorResponse, AuthTokensResponse, MeApiResponse, StoredToken,
     WeatherApiResponse, ZoneStateApiResponse, ZoneStateResponse, ZonesApiResponse,
 };
 
 const AUTH_PENDING_MESSAGE: &str = "authorization_pending";
+const AUTH_INVALID_GRANT_MESSAGE: &str = "invalid_grant";
 
 static AUTH_START_URL: LazyLock<reqwest::Url> = LazyLock::new(|| {
     "https://login.tado.com/oauth2/device_authorize"
@@ -27,6 +31,8 @@ pub static BASE_URL: LazyLock<reqwest::Url> =
 pub struct Client {
     http_client: reqwest::Client,
     base_url: reqwest::Url,
+    auth_start_url: reqwest::Url,
+    auth_token_url: reqwest::Url,
 
     // API Authentication information.
     username: String,
@@ -34,13 +40,21 @@ pub struct Client {
     client_id: String,
     tokens: AuthTokensResponse,
     tokens_refresh_by: Instant,
+    token_file: PathBuf,
 
     home_id: i32,
 }
 
 impl Client {
-    pub fn new(username: String, password: String, client_id: String) -> Client {
-        Client::with_base_url(BASE_URL.clone(), username, password, client_id)
+    pub fn new(
+        username: String,
+        password: String,
+        client_id: String,
+        token_file: PathBuf,
+    ) -> Client {
+        let mut client = Client::with_base_url(BASE_URL.clone(), username, password, client_id);
+        client.token_file = token_file;
+        client
     }
 
     fn with_base_url(
@@ -52,6 +66,8 @@ impl Client {
         Client {
             http_client: reqwest::Client::new(),
             base_url,
+            auth_start_url: AUTH_START_URL.clone(),
+            auth_token_url: AUTH_TOKEN_URL.clone(),
             username,
             password,
             client_id,
@@ -61,18 +77,29 @@ impl Client {
                 refresh_token: String::default(),
             },
             tokens_refresh_by: Instant::now(),
+            token_file: PathBuf::new(),
             home_id: 0,
         }
     }
 
     /// Authenticate to the Tado API service.
     ///
-    /// The authentication processes uses the oauth2 device code grant flow as required by Tado
+    /// A refresh token stored by an earlier run is used first. Without one, or if Tado rejects
+    /// it, the oauth2 device code grant flow is started, which needs a manual login.
     /// <https://support.tado.com/en/articles/8565472-how-do-i-authenticate-to-access-the-rest-api>.
-    ///
-    /// To avoid manual intervention, the method also attempts to complete the login challenge
-    /// on behalf of the user.
     pub async fn authenticate(&mut self) -> Result<(), AuthError> {
+        if let Some(refresh_token) = self.load_refresh_token() {
+            self.tokens.refresh_token = refresh_token;
+            match self.refresh_tokens().await {
+                Err(AuthError::Rejected) => warn!("stored refresh token was rejected"),
+                result => return result,
+            }
+        }
+
+        self.device_flow().await
+    }
+
+    async fn device_flow(&mut self) -> Result<(), AuthError> {
         // Start device authentication flow.
         let start_params = [
             ("client_id", self.client_id.as_str()),
@@ -80,7 +107,7 @@ impl Client {
         ];
         let resp = self
             .http_client
-            .post(AUTH_START_URL.clone())
+            .post(self.auth_start_url.clone())
             .form(&start_params)
             .send()
             .await?;
@@ -90,11 +117,8 @@ impl Client {
             start.verification_uri_complete
         );
 
-        // TODO: run through login flow.
-
         // Wait for API tokens to be returned once the flow is complete.
-        self.wait_for_tokens(start).await?;
-        Ok(())
+        self.wait_for_tokens(start).await
     }
 
     async fn get(&self, url: reqwest::Url) -> Result<reqwest::Response, reqwest::Error> {
@@ -148,6 +172,16 @@ impl Client {
             return Ok(());
         }
 
+        match self.refresh_tokens().await {
+            Err(AuthError::Rejected) => {
+                warn!("refresh token was rejected, a new login is required");
+                self.device_flow().await
+            }
+            result => result,
+        }
+    }
+
+    async fn refresh_tokens(&mut self) -> Result<(), AuthError> {
         let refresh_params = [
             ("client_id", self.client_id.as_str()),
             ("grant_type", "refresh_token"),
@@ -155,15 +189,60 @@ impl Client {
         ];
         let resp = self
             .http_client
-            .post(AUTH_TOKEN_URL.clone())
+            .post(self.auth_token_url.clone())
             .form(&refresh_params)
             .send()
             .await?;
+
+        let status = resp.status();
+        let url = resp.url().clone();
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            let failure = resp.json::<AuthTokensErrorResponse>().await?;
+            if failure.error == AUTH_INVALID_GRANT_MESSAGE {
+                return Err(AuthError::Rejected);
+            }
+            return Err(AuthError::UnexpectedStatus(status, url));
+        }
+        if !status.is_success() {
+            return Err(AuthError::UnexpectedStatus(status, url));
+        }
 
         let tokens = resp.json::<AuthTokensResponse>().await?;
         self.set_tokens(tokens);
         info!("API access tokens refreshed");
         Ok(())
+    }
+
+    fn load_refresh_token(&self) -> Option<String> {
+        let content = match fs::read_to_string(&self.token_file) {
+            Ok(content) => content,
+            Err(e) => {
+                info!("no stored token in {}: {}", self.token_file.display(), e);
+                return None;
+            }
+        };
+
+        match serde_json::from_str::<StoredToken>(&content) {
+            Ok(stored) => Some(stored.refresh_token),
+            Err(e) => {
+                warn!("unable to parse {}: {}", self.token_file.display(), e);
+                None
+            }
+        }
+    }
+
+    /// Store the refresh token, as Tado replaces it on every refresh.
+    fn save_refresh_token(&self) {
+        let stored = StoredToken {
+            refresh_token: self.tokens.refresh_token.clone(),
+        };
+        if let Err(e) = write_token_file(&self.token_file, &stored) {
+            warn!(
+                "unable to store token in {}, a restart will require a new login: {}",
+                self.token_file.display(),
+                e
+            );
+        }
     }
 
     pub async fn retrieve_zones(&mut self) -> Vec<ZoneStateResponse> {
@@ -244,6 +323,7 @@ impl Client {
         let expires_in = tokens.expires_in - 10;
         self.tokens = tokens;
         self.tokens_refresh_by = Instant::now() + Duration::from_secs(expires_in);
+        self.save_refresh_token();
     }
 
     async fn wait_for_tokens(&mut self, start: AuthStartResponse) -> Result<(), AuthError> {
@@ -256,7 +336,7 @@ impl Client {
         while Instant::now() < must_complete_by {
             let resp = self
                 .http_client
-                .post(AUTH_TOKEN_URL.clone())
+                .post(self.auth_token_url.clone())
                 .form(&token_params)
                 .send()
                 .await?;
@@ -290,6 +370,27 @@ impl Client {
     }
 }
 
+/// Write the token file readable by the owner only, replacing it atomically.
+fn write_token_file(path: &Path, token: &StoredToken) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(&serde_json::to_vec(token)?)?;
+    file.sync_all()?;
+
+    fs::rename(&tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,7 +404,7 @@ mod tests {
     };
 
     use rstest::*;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -312,8 +413,10 @@ mod tests {
             "username".to_string(),
             "password".to_string(),
             "client_id".to_string(),
+            "token.json".into(),
         );
 
+        assert_eq!(client.token_file, PathBuf::from("token.json"));
         assert_eq!(client.username, "username");
         assert_eq!(client.password, "password");
         assert_eq!(client.client_id, "client_id");
@@ -544,5 +647,122 @@ mod tests {
 
         // THEN
         assert_eq!(actual, expected);
+    }
+
+    /// Client talking to the mock server, with its own token file.
+    fn auth_client(mock_server: &MockServer, name: &str) -> Client {
+        let base: reqwest::Url = mock_server.uri().parse().unwrap();
+        let mut client = Client::with_base_url(
+            base.clone(),
+            "username".to_string(),
+            "password".to_string(),
+            "client_id".to_string(),
+        );
+        client.auth_start_url = base.join("device_authorize").unwrap();
+        client.auth_token_url = base.join("token").unwrap();
+        client.token_file = std::env::temp_dir()
+            .join(format!("tado-exporter-{}-{}", std::process::id(), name))
+            .join("token.json");
+        let _ = fs::remove_file(&client.token_file);
+        client
+    }
+
+    fn tokens_response(refresh_token: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "access",
+            "expires_in": 600,
+            "refresh_token": refresh_token,
+        }))
+    }
+
+    fn store(client: &Client, refresh_token: &str) {
+        let token = StoredToken {
+            refresh_token: refresh_token.to_string(),
+        };
+        write_token_file(&client.token_file, &token).unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_authenticate_with_stored_token() {
+        let mock_server = MockServer::start().await;
+        let mut client = auth_client(&mock_server, "stored");
+        store(&client, "old");
+
+        Mock::given(method("POST"))
+            .and(path("token"))
+            .and(body_string_contains("refresh_token=old"))
+            .respond_with(tokens_response("new"))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(path("device_authorize"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        client.authenticate().await.unwrap();
+
+        assert_eq!(client.load_refresh_token().as_deref(), Some("new"));
+    }
+
+    #[actix_rt::test]
+    async fn test_authenticate_with_rejected_token_starts_device_flow() {
+        let mock_server = MockServer::start().await;
+        let mut client = auth_client(&mock_server, "rejected");
+        store(&client, "expired");
+
+        Mock::given(method("POST"))
+            .and(path("token"))
+            .and(body_string_contains("refresh_token=expired"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({"error": "invalid_grant"})),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("device_authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "code",
+                "expires_in": 60,
+                "interval": 1,
+                "verification_uri_complete": "https://example.com/verify",
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("token"))
+            .and(body_string_contains("device_code=code"))
+            .respond_with(tokens_response("fresh"))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        client.authenticate().await.unwrap();
+
+        assert_eq!(client.load_refresh_token().as_deref(), Some("fresh"));
+    }
+
+    #[actix_rt::test]
+    async fn test_authenticate_keeps_token_on_server_error() {
+        let mock_server = MockServer::start().await;
+        let mut client = auth_client(&mock_server, "server-error");
+        store(&client, "keep");
+
+        Mock::given(path("token"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&mock_server)
+            .await;
+        Mock::given(path("device_authorize"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        assert!(client.authenticate().await.is_err());
+        assert_eq!(client.load_refresh_token().as_deref(), Some("keep"));
     }
 }

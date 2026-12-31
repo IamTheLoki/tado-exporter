@@ -1,10 +1,12 @@
 use std::env;
+use std::path::PathBuf;
 
 pub struct Config {
     pub ticker: u64,
     pub username: String,
     pub password: String,
     pub client_id: String,
+    pub token_file: PathBuf,
 }
 
 impl Config {
@@ -14,6 +16,7 @@ impl Config {
         println!("Username: {}", self.username);
         println!("Password: <not printed>");
         println!("Client ID: {}", self.client_id);
+        println!("Token file: {}", self.token_file.display());
         println!("------------------------------------");
     }
 }
@@ -36,6 +39,10 @@ pub fn load() -> Config {
             Ok(v) => v,
             Err(_) => "1bb50063-6b0c-4d11-bd99-387f4a91cc46".to_string(),
         },
+        token_file: match env::var("EXPORTER_TOKEN_FILE") {
+            Ok(v) => v.into(),
+            Err(_) => "/data/token.json".into(),
+        },
     };
 
     config.print();
@@ -56,6 +63,7 @@ mod tests {
             env::remove_var("EXPORTER_PASSWORD");
             env::remove_var("EXPORTER_TICKER");
             env::remove_var("EXPORTER_CLIENT_ID");
+            env::remove_var("EXPORTER_TOKEN_FILE");
         }
 
         // when
@@ -66,6 +74,7 @@ mod tests {
         assert_eq!(config.username, "");
         assert_eq!(config.password, "");
         assert_eq!(config.client_id, "1bb50063-6b0c-4d11-bd99-387f4a91cc46");
+        assert_eq!(config.token_file, PathBuf::from("/data/token.json"));
 
         // given the following environment variable values
         // KORREKTUR: In unsafe-Block gepackt, da set_var im Multithreading-Testlauf unsauber sein kann
@@ -74,6 +83,7 @@ mod tests {
             env::set_var("EXPORTER_PASSWORD", "123Password!");
             env::set_var("EXPORTER_TICKER", "30");
             env::set_var("EXPORTER_CLIENT_ID", "client-123");
+            env::set_var("EXPORTER_TOKEN_FILE", "/tmp/token.json");
         }
 
         // when
@@ -84,5 +94,6 @@ mod tests {
         assert_eq!(config.username, "test-user");
         assert_eq!(config.password, "123Password!");
         assert_eq!(config.client_id, "client-123");
+        assert_eq!(config.token_file, PathBuf::from("/tmp/token.json"));
     }
 }

@@ -40,10 +40,15 @@ async fn main() {
 
 fn run_ticker(config: config_loader::Config) {
     tokio::spawn(async move {
-        let mut tado_client = TadoClient::new(config.username, config.password, config.client_id);
-        if let Err(e) = tado_client.authenticate().await {
-            error!("unable to authenticate: {}", e);
-            return;
+        let mut tado_client = TadoClient::new(
+            config.username,
+            config.password,
+            config.client_id,
+            config.token_file,
+        );
+        while let Err(e) = tado_client.authenticate().await {
+            error!("unable to authenticate, retrying in 60 seconds: {}", e);
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
 
         info!("waiting for the first tick in {} seconds...", config.ticker);
